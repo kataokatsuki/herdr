@@ -2,7 +2,7 @@ use std::{
     collections::VecDeque,
     io::{Read, Write},
     os::fd::{AsRawFd, OwnedFd, RawFd},
-    sync::{mpsc as std_mpsc, Arc, Mutex},
+    sync::{mpsc as std_mpsc, Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
 
@@ -84,7 +84,6 @@ enum PtyIoDataCommand {
 enum PtyIoControlCommand {
     BeginHandoff(std_mpsc::Sender<std::io::Result<()>>),
     DuplicateForHandoff(std_mpsc::Sender<std::io::Result<RawFd>>),
-    ForegroundProcessGroup(std_mpsc::Sender<Option<u32>>),
     RollbackHandoff(std_mpsc::Sender<std::io::Result<()>>),
     ReleaseAfterCommit(std_mpsc::Sender<std::io::Result<()>>),
     Shutdown,
@@ -98,6 +97,7 @@ pub(crate) struct PtyIoActorHandle {
     user_writes: Arc<Mutex<UserWriteGate>>,
     controls: Arc<Mutex<SharedPtyControls>>,
     response_order: Arc<Mutex<()>>,
+    master: Weak<std::fs::File>,
     input_guard: crate::platform::PtyInputGuard,
 }
 
@@ -304,13 +304,11 @@ impl PtyIoActorHandle {
         })?
     }
 
+    /// Reads the foreground process group on the caller's thread, so the query
+    /// does not wait for a busy actor.
     pub(crate) fn foreground_process_group_id(&self) -> Option<u32> {
-        let (reply_tx, reply_rx) = std_mpsc::channel();
-        self.control_tx
-            .send(PtyIoControlCommand::ForegroundProcessGroup(reply_tx))
-            .ok()?;
-        self.wake_actor();
-        reply_rx.recv_timeout(Duration::from_secs(1)).ok()?
+        let master = self.master.upgrade()?;
+        crate::platform::foreground_process_group_id_for_tty_fd(master.as_raw_fd())
     }
 
     pub(crate) fn rollback_handoff(&self) -> std::io::Result<()> {
@@ -406,6 +404,7 @@ impl PtyIoActor {
             user_writes,
             controls: Arc::clone(&controls),
             response_order: Arc::clone(&response_order),
+            master: Arc::downgrade(&file),
             input_guard: crate::platform::PtyInputGuard::new(&file),
         };
 
@@ -691,11 +690,6 @@ impl PtyIoActorRunner {
                         "PTY actor must be quiesced before handoff duplication",
                     ))
                 };
-                let _ = reply.send(result);
-            }
-            PtyIoControlCommand::ForegroundProcessGroup(reply) => {
-                let result =
-                    crate::platform::foreground_process_group_id_for_tty_fd(self.file.as_raw_fd());
                 let _ = reply.send(result);
             }
             PtyIoControlCommand::RollbackHandoff(reply) => {
@@ -1649,6 +1643,7 @@ mod tests {
             user_writes: Arc::new(Mutex::new(UserWriteGate { accepting: true })),
             controls: Arc::clone(&controls),
             response_order: Arc::new(Mutex::new(())),
+            master: Weak::new(),
             input_guard: Default::default(),
         };
 
@@ -1729,6 +1724,7 @@ mod tests {
             user_writes: Arc::new(Mutex::new(UserWriteGate { accepting: true })),
             controls,
             response_order,
+            master: Arc::downgrade(&runner.file),
             input_guard: crate::platform::PtyInputGuard::new(&runner.file),
         };
         let (changed_tx, changed_rx) = std_mpsc::channel();
@@ -1799,6 +1795,7 @@ mod tests {
             user_writes: Arc::new(Mutex::new(UserWriteGate { accepting: true })),
             controls: Arc::new(Mutex::new(SharedPtyControls::default())),
             response_order: Arc::new(Mutex::new(())),
+            master: Weak::new(),
             input_guard: Default::default(),
         };
 
@@ -1874,5 +1871,55 @@ mod tests {
 
         let _ = peer.write_all(b"ignored");
         assert!(read_rx.recv_timeout(Duration::from_millis(150)).is_err());
+    }
+
+    #[test]
+    fn foreground_process_group_does_not_wait_for_a_busy_actor() {
+        struct ChildGuard(Box<dyn portable_pty::Child + Send + Sync>);
+        impl Drop for ChildGuard {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        let pair = portable_pty::native_pty_system()
+            .openpty(portable_pty::PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .expect("open pty");
+        let mut command = portable_pty::CommandBuilder::new("sh");
+        command.args(["-c", "printf ready; exec sleep 30"]);
+        let child = ChildGuard(pair.slave.spawn_command(command).expect("spawn child"));
+        let child_pid = child.0.process_id().expect("child pid");
+        let master_fd = pair.master.as_raw_fd().expect("master fd");
+        let master_fd = fd::duplicate_cloexec_fd(master_fd).expect("duplicate master fd");
+
+        let (entered_tx, entered_rx) = std_mpsc::channel();
+        let (release_tx, release_rx) = std_mpsc::channel::<()>();
+        let handle = PtyIoActor::spawn(PtyIoActorConfig {
+            pane_id: 1,
+            master_fd: unsafe { OwnedFd::from_raw_fd(master_fd) },
+            initially_quiesced: false,
+            on_read: Box::new(move |_| {
+                let _ = entered_tx.send(());
+                let _ = release_rx.recv();
+                PtyReadResult::empty()
+            }),
+            on_reader_exit: None,
+        })
+        .expect("actor spawn");
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("actor blocks in its read callback");
+
+        let foreground = handle.foreground_process_group_id();
+
+        drop(release_tx);
+        handle.shutdown();
+        assert_eq!(foreground, Some(child_pid));
     }
 }
