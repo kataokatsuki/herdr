@@ -1,10 +1,10 @@
-import json, os, re, shutil, socket, statistics, subprocess, sys, time
+import json, os, re, shutil, signal, socket, statistics, subprocess, sys, time
 HFP = os.path.expanduser('~/.cache/hfp'); SOCK = HFP + '/h.sock'; HERE = os.path.dirname(os.path.abspath(__file__))
 env = {k: v for k, v in os.environ.items() if not k.startswith('HERDR_') and k != 'SSH_AUTH_SOCK'}
 env.update(HERDR_SOCKET_PATH=SOCK, XDG_CONFIG_HOME=HFP + '/config', HERDR_CONFIG_PATH=HERE + '/herdr-config.toml', SHELL='/bin/sh')
 LOOP = """perl -e '$|=1; while (1) { print "x" x 120, "\\n"; select(undef, undef, undef, 0.02) }'"""
 def req(method):
-    t = time.perf_counter(); s = socket.socket(socket.AF_UNIX); s.settimeout(300); s.connect(SOCK)
+    t = time.perf_counter(); s = socket.socket(socket.AF_UNIX); s.settimeout(90); s.connect(SOCK)
     s.sendall((json.dumps({'id': 'm', 'method': method, 'params': {}}) + '\n').encode()); b = b''
     while not b.endswith(b'\n'):
         c = s.recv(1 << 20)
@@ -48,7 +48,7 @@ BUSY = {'G': 'while (1) { for (my $i = 0; $i < 200000; $i++) {} select(undef, un
 FLOOD = """perl -e 'while (1) { print "x" x 120, "\\n" }'"""
 def cpu_idle():
     # CPU の空きの割合。0 に近いと、CPU を使い切っている
-    out = subprocess.run(['top', '-l', '2', '-n', '0', '-s', '5'], capture_output=True, text=True, timeout=300).stdout
+    out = subprocess.run(['top', '-l', '2', '-n', '0', '-s', '5'], capture_output=True, text=True, timeout=90).stdout
     return [x for x in out.splitlines() if x.startswith('CPU usage')][-1]
 def run(kind, build, i, tabs):
     burners = []
@@ -85,11 +85,19 @@ def run(kind, build, i, tabs):
         except Exception as e: print('stop', e, flush=True)
         try: p.wait(20)
         except subprocess.TimeoutExpired: p.terminate(); p.wait(10)
+# step が止められたときも、finally で CPU を使う process を終了させる
+def stop(*_): raise KeyboardInterrupt
+signal.signal(signal.SIGTERM, stop)
 runs, tabs = int(sys.argv[1]), int(sys.argv[2])
+# 残りの時間が 1 組分に足りないときは、新しい組を始めずに終わる
+start, limit, longest = time.monotonic(), float(sys.argv[4]) * 60, 0
 for i in range(1, runs + 1):
     for kind in sys.argv[3]:
+        begun = time.monotonic()
+        if begun - start + longest > limit: print(json.dumps(dict(run=f'{kind}-{i}', skipped='time limit')), flush=True); continue
         for build in (('before', 'after') if i % 2 else ('after', 'before')):
             # 1 つの条件が失敗しても、次の条件を測る
             try: run(kind, build, i, tabs)
             except (Exception, SystemExit) as e: print(json.dumps(dict(run=f'{kind}-{build}-{i}', failed=repr(e)[:300])), flush=True)
+        longest = max(longest, time.monotonic() - begun)
 print('MEASURE-DONE', flush=True)

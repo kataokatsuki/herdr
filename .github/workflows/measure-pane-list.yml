@@ -9,13 +9,18 @@ permissions:
 
 jobs:
   measure:
-    name: measure release (${{ matrix.os }})
+    name: measure release (${{ matrix.os }}, ${{ matrix.kind }})
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, macos-14, macos-15, macos-26]
+        include:
+          - { os: macos-15-intel, kind: BC }
+          - { os: macos-15-intel, kind: G }
+          - { os: macos-15-intel, kind: E }
+          - { os: macos-15-intel, kind: F }
+          - { os: macos-15, kind: BCE }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 180
+    timeout-minutes: 120
     env:
       LIBGHOSTTY_VT_OPTIMIZE: ReleaseFast
       LIBGHOSTTY_VT_SIMD: "true"
@@ -41,8 +46,14 @@ jobs:
           cp target/release/herdr ~/.cache/hfp/herdr-before
           shasum ~/.cache/hfp/herdr-*
       - name: Measure
+        timeout-minutes: 75
         run: |
           sysctl -n machdep.cpu.brand_string hw.ncpu
           sleep 60
           uptime
-          python3 -I .github/measure/measure_api.py 3 60 BCGEF
+          python3 -I .github/measure/measure_api.py 3 60 ${{ matrix.kind }} 50 | tee ~/.cache/hfp/result.txt
+      - name: Keep the result
+        if: always()
+        run: |
+          pkill -9 perl || true
+          cat ~/.cache/hfp/result.txt | tee -a "$GITHUB_STEP_SUMMARY"
