@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   measure:
-    name: measure (${{ matrix.os }})
+    name: measure release (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -17,7 +17,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
     env:
-      CARGO_PROFILE_DEV_DEBUG: "1"
+      LIBGHOSTTY_VT_OPTIMIZE: ReleaseFast
+      LIBGHOSTTY_VT_SIMD: "true"
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
         with:
@@ -33,16 +34,16 @@ jobs:
         run: |
           export ZIG="$(command -v zig)"
           mkdir -p ~/.cache/hfp
-          cargo build --locked --bin herdr
-          cp target/debug/herdr ~/.cache/hfp/herdr-after
+          cargo build --release --locked --bin herdr
+          cp target/release/herdr ~/.cache/hfp/herdr-after
           git checkout fc0f99a5c54e40e60270c4f91c20ebaef03bb924 -- src/pty/actor/unix.rs
-          cargo build --locked --bin herdr
-          cp target/debug/herdr ~/.cache/hfp/herdr-before
+          cargo build --release --locked --bin herdr
+          cp target/release/herdr ~/.cache/hfp/herdr-before
           shasum ~/.cache/hfp/herdr-*
       - name: Measure
         run: |
           sysctl -n machdep.cpu.brand_string hw.ncpu
           sleep 60
           uptime
-          python3 -I .github/measure/measure_api.py 3 60 GFBE
+          python3 -I .github/measure/measure_api.py 3 60 EGFB
           python3 -I .github/measure/measure_api.py 3 200 G
