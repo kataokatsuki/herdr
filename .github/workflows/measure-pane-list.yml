@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, macos-latest]
+        os: [macos-15-intel, macos-14, macos-15, macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
     env:
@@ -45,5 +45,4 @@ jobs:
           sysctl -n machdep.cpu.brand_string hw.ncpu
           sleep 60
           uptime
-          python3 -I .github/measure/measure_api.py 3 60 EGFB
-          python3 -I .github/measure/measure_api.py 3 200 G
+          python3 -I .github/measure/measure_api.py 3 60 BCGEF

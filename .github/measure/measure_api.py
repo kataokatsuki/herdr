@@ -14,7 +14,7 @@ def req(method):
     if 'error' in d: raise SystemExit(d)
     return ms, d
 def stat(m, n):
-    v, end = [], time.monotonic() + 120
+    v, end = [], time.monotonic() + 40
     # 50 ms ずつ間隔を空け、短い時間だけの偶然の遅れに左右されないようにする
     while len(v) < n and (time.monotonic() < end or len(v) < 3): v.append(req(m)[0]); time.sleep(.05)
     v.sort(); return [len(v)] + [round(x, 2) for x in (statistics.mean(v), statistics.median(v), v[int(len(v) * .9) - 1], v[-1])]
@@ -23,7 +23,10 @@ def blocked(pid):
     out = HFP + '/sample.txt'; p = subprocess.Popen(['/usr/bin/sample', str(pid), '5', '-file', out], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     end = time.monotonic() + 60
     while p.poll() is None and time.monotonic() < end: req('pane.list')
-    p.wait(60); total = hit = 0; main = False; inside = None
+    try: p.wait(60)
+    except subprocess.TimeoutExpired: p.kill(); p.wait(); return None
+    if not os.path.exists(out): return None
+    total = hit = 0; main = False; inside = None
     for l in open(out, errors='replace'):
         m = re.match(r'[ +!:|]*(\d+) (.*)', l)
         if not m: continue
@@ -37,7 +40,8 @@ def blocked(pid):
             if 'foreground_process_group_id' in m[2]: hit += int(m[1]); inside = m.start(1)
     os.unlink(out); return [total, hit]
 # CPU を使い続ける process の数。PTY actor の thread が実行されるまでの時間を延ばす
-BURNERS = {'C': 48, 'D': 150, 'E': 240, 'G': 240}
+# 値は CPU 1 つあたりの数
+BURNERS = {'C': 4, 'D': 16, 'E': 60, 'G': 16}
 # G の process は、計算と 1 ms の sleep を繰り返す。sleep から戻る process が多いと、thread が実行されるまでの時間が延びる
 BUSY = {'G': 'while (1) { for (my $i = 0; $i < 200000; $i++) {} select(undef, undef, undef, 0.001) }'}
 # F は、CPU を使う process の代わりに、全部の pane が sleep せずに文字を出力し続ける
@@ -62,12 +66,18 @@ def run(kind, build, i, tabs):
         if len(ids) != tabs: raise SystemExit(f'pane が {len(ids)} 個')
         if kind in 'BCDEFG':
             for x in ids: cli('pane', 'run', x, FLOOD if kind == 'F' else LOOP)
-        burners += [subprocess.Popen(['/usr/bin/perl', '-e', BUSY.get(kind, 'while (1) {}')]) for _ in range(BURNERS.get(kind, 0))]
+        burners += [subprocess.Popen(['/usr/bin/perl', '-e', BUSY.get(kind, 'while (1) {}')]) for _ in range(BURNERS.get(kind, 0) * os.cpu_count())]
         time.sleep(15 if burners or kind == 'F' else 3)
-        idle = cpu_idle()
+        # 途中で失敗しても値が残るように、測るたびに出力する
+        def put(**kw): print(json.dumps(dict(run=f'{kind}-{build}-{i}', panes=tabs, **kw)), flush=True)
+        put(load=[round(x, 1) for x in os.getloadavg()])
+        # ping は pane を調べないので、pane.list との差が pane を調べる時間になる
+        put(ping=stat('ping', 200)); put(list=stat('pane.list', 200)); put(ping2=stat('ping', 200))
         # foreground_cwd が無い pane の数。変更前は、PTY actor の response が 1 秒以内に届かない pane も数に入る
-        missing = [sum(1 for x in req('pane.list')[1]['result']['panes'] if not x.get('foreground_cwd')) for _ in range(3)]
-        print(json.dumps(dict(run=f'{kind}-{build}-{i}', panes=len(ids), list=stat('pane.list', 200), snap=stat('session.snapshot', 40), blocked=blocked(p.pid), missing=missing, cpu=idle, load=[round(x, 1) for x in os.getloadavg()])), flush=True)
+        put(missing=[sum(1 for x in req('pane.list')[1]['result']['panes'] if not x.get('foreground_cwd')) for _ in range(3)])
+        for name, f in (('cpu', cpu_idle), ('blocked', lambda: blocked(p.pid))):
+            try: put(**{name: f()})
+            except Exception as e: put(**{name: repr(e)[:200]})
     finally:
         for b in burners: b.kill()
         for b in burners: b.wait()
@@ -76,7 +86,10 @@ def run(kind, build, i, tabs):
         try: p.wait(20)
         except subprocess.TimeoutExpired: p.terminate(); p.wait(10)
 runs, tabs = int(sys.argv[1]), int(sys.argv[2])
-for kind in sys.argv[3]:
-    for i in range(1, runs + 1):
-        for build in (('before', 'after') if i % 2 else ('after', 'before')): run(kind, build, i, tabs)
+for i in range(1, runs + 1):
+    for kind in sys.argv[3]:
+        for build in (('before', 'after') if i % 2 else ('after', 'before')):
+            # 1 つの条件が失敗しても、次の条件を測る
+            try: run(kind, build, i, tabs)
+            except (Exception, SystemExit) as e: print(json.dumps(dict(run=f'{kind}-{build}-{i}', failed=repr(e)[:300])), flush=True)
 print('MEASURE-DONE', flush=True)
