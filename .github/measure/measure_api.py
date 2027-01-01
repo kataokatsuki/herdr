@@ -1,4 +1,4 @@
-import json, os, shutil, socket, statistics, subprocess, sys, time
+import json, os, re, shutil, socket, statistics, subprocess, sys, time
 HFP = os.path.expanduser('~/.cache/hfp'); SOCK = HFP + '/h.sock'; HERE = os.path.dirname(os.path.abspath(__file__))
 env = {k: v for k, v in os.environ.items() if not k.startswith('HERDR_') and k != 'SSH_AUTH_SOCK'}
 env.update(HERDR_SOCKET_PATH=SOCK, XDG_CONFIG_HOME=HFP + '/config', HERDR_CONFIG_PATH=HERE + '/herdr-config.toml', SHELL='/bin/sh')
@@ -15,8 +15,27 @@ def req(method):
     return ms, d
 def stat(m, n):
     v, end = [], time.monotonic() + 120
-    while len(v) < n and (time.monotonic() < end or len(v) < 3): v.append(req(m)[0])
-    v.sort(); return [len(v)] + [round(x, 2) for x in (statistics.median(v), v[int(len(v) * .9) - 1], v[-1])]
+    # 50 ms ずつ間隔を空け、短い時間だけの偶然の遅れに左右されないようにする
+    while len(v) < n and (time.monotonic() < end or len(v) < 3): v.append(req(m)[0]); time.sleep(.05)
+    v.sort(); return [len(v)] + [round(x, 2) for x in (statistics.mean(v), statistics.median(v), v[int(len(v) * .9) - 1], v[-1])]
+def blocked(pid):
+    # pane.list を続けて send する間の main thread の stack を 5 秒記録し、foreground_process_group_id() を実行していた割合 (%) を返す
+    out = HFP + '/sample.txt'; p = subprocess.Popen(['/usr/bin/sample', str(pid), '5', '-file', out], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    end = time.monotonic() + 60
+    while p.poll() is None and time.monotonic() < end: req('pane.list')
+    p.wait(60); total = hit = 0; main = False; inside = None
+    for l in open(out, errors='replace'):
+        m = re.match(r'[ +!:|]*(\d+) (.*)', l)
+        if not m: continue
+        if m[2].startswith('Thread_'):
+            main = 'main' in m[2]; inside = None
+            if main: total = int(m[1])
+        elif main:
+            # 数えた関数から呼ばれた関数は、もう一度数えない
+            if inside is not None and m.start(1) > inside: continue
+            inside = None
+            if 'foreground_process_group_id' in m[2]: hit += int(m[1]); inside = m.start(1)
+    os.unlink(out); return [total, hit]
 # CPU を使い続ける process の数。PTY actor の thread が実行されるまでの時間を延ばす
 BURNERS = {'C': 48, 'D': 150, 'E': 240, 'G': 240}
 # G の process は、計算と 1 ms の sleep を繰り返す。sleep から戻る process が多いと、thread が実行されるまでの時間が延びる
@@ -48,7 +67,7 @@ def run(kind, build, i, tabs):
         idle = cpu_idle()
         # foreground_cwd が無い pane の数。変更前は、PTY actor の response が 1 秒以内に届かない pane も数に入る
         missing = [sum(1 for x in req('pane.list')[1]['result']['panes'] if not x.get('foreground_cwd')) for _ in range(3)]
-        print(json.dumps(dict(run=f'{kind}-{build}-{i}', panes=len(ids), list=stat('pane.list', 40), snap=stat('session.snapshot', 10), missing=missing, cpu=idle, load=[round(x, 1) for x in os.getloadavg()])), flush=True)
+        print(json.dumps(dict(run=f'{kind}-{build}-{i}', panes=len(ids), list=stat('pane.list', 200), snap=stat('session.snapshot', 40), blocked=blocked(p.pid), missing=missing, cpu=idle, load=[round(x, 1) for x in os.getloadavg()])), flush=True)
     finally:
         for b in burners: b.kill()
         for b in burners: b.wait()
