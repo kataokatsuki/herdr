@@ -15,10 +15,16 @@ def req(method):
     return ms, d
 def stat(m, n):
     v, end = [], time.monotonic() + 120
-    while len(v) < n and (time.monotonic() < end or len(v) < 5): v.append(req(m)[0])
+    while len(v) < n and (time.monotonic() < end or len(v) < 3): v.append(req(m)[0])
     v.sort(); return [len(v)] + [round(x, 2) for x in (statistics.median(v), v[int(len(v) * .9) - 1], v[-1])]
 # CPU を使い続ける process の数。PTY actor の thread が実行されるまでの時間を延ばす
-BURNERS = {'C': 48, 'D': 150}
+BURNERS = {'C': 48, 'D': 150, 'E': 240}
+# F は、CPU を使う process の代わりに、全部の pane が sleep せずに文字を出力し続ける
+FLOOD = """perl -e 'while (1) { print "x" x 120, "\\n" }'"""
+def cpu_idle():
+    # CPU の空きの割合。0 に近いと、CPU を使い切っている
+    out = subprocess.run(['top', '-l', '2', '-n', '0', '-s', '5'], capture_output=True, text=True, timeout=300).stdout
+    return [x for x in out.splitlines() if x.startswith('CPU usage')][-1]
 def run(kind, build, i, tabs):
     burners = []
     exe = f'{HFP}/herdr-{build}'; shutil.rmtree(HFP + '/config', ignore_errors=True); os.makedirs(HFP + '/config')
@@ -33,11 +39,14 @@ def run(kind, build, i, tabs):
         for _ in range(tabs - 1): cli('tab', 'create', '--no-focus')
         ids = [x['pane_id'] for x in req('pane.list')[1]['result']['panes']]
         if len(ids) != tabs: raise SystemExit(f'pane が {len(ids)} 個')
-        if kind in 'BCD':
-            for x in ids: cli('pane', 'run', x, LOOP)
+        if kind in 'BCDEF':
+            for x in ids: cli('pane', 'run', x, FLOOD if kind == 'F' else LOOP)
         burners += [subprocess.Popen(['/usr/bin/perl', '-e', 'while (1) {}']) for _ in range(BURNERS.get(kind, 0))]
-        time.sleep(15 if burners else 3)
-        print(json.dumps(dict(run=f'{kind}-{build}-{i}', panes=len(ids), list=stat('pane.list', 40), snap=stat('session.snapshot', 20), load=[round(x, 1) for x in os.getloadavg()])), flush=True)
+        time.sleep(15 if burners or kind == 'F' else 3)
+        idle = cpu_idle()
+        # foreground_cwd が無い pane の数。変更前は、PTY actor の response が 1 秒以内に届かない pane も数に入る
+        missing = [sum(1 for x in req('pane.list')[1]['result']['panes'] if not x.get('foreground_cwd')) for _ in range(3)]
+        print(json.dumps(dict(run=f'{kind}-{build}-{i}', panes=len(ids), list=stat('pane.list', 40), snap=stat('session.snapshot', 10), missing=missing, cpu=idle, load=[round(x, 1) for x in os.getloadavg()])), flush=True)
     finally:
         for b in burners: b.kill()
         for b in burners: b.wait()
@@ -48,5 +57,5 @@ def run(kind, build, i, tabs):
 runs, tabs = int(sys.argv[1]), int(sys.argv[2])
 for kind in sys.argv[3]:
     for i in range(1, runs + 1):
-        for build in ('before', 'after'): run(kind, build, i, tabs)
+        for build in (('before', 'after') if i % 2 else ('after', 'before')): run(kind, build, i, tabs)
 print('MEASURE-DONE', flush=True)
