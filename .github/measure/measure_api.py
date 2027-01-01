@@ -18,7 +18,9 @@ def stat(m, n):
     while len(v) < n and (time.monotonic() < end or len(v) < 3): v.append(req(m)[0])
     v.sort(); return [len(v)] + [round(x, 2) for x in (statistics.median(v), v[int(len(v) * .9) - 1], v[-1])]
 # CPU を使い続ける process の数。PTY actor の thread が実行されるまでの時間を延ばす
-BURNERS = {'C': 48, 'D': 150, 'E': 240}
+BURNERS = {'C': 48, 'D': 150, 'E': 240, 'G': 240}
+# G の process は、計算と 1 ms の sleep を繰り返す。sleep から戻る process が多いと、thread が実行されるまでの時間が延びる
+BUSY = {'G': 'while (1) { for (my $i = 0; $i < 200000; $i++) {} select(undef, undef, undef, 0.001) }'}
 # F は、CPU を使う process の代わりに、全部の pane が sleep せずに文字を出力し続ける
 FLOOD = """perl -e 'while (1) { print "x" x 120, "\\n" }'"""
 def cpu_idle():
@@ -39,9 +41,9 @@ def run(kind, build, i, tabs):
         for _ in range(tabs - 1): cli('tab', 'create', '--no-focus')
         ids = [x['pane_id'] for x in req('pane.list')[1]['result']['panes']]
         if len(ids) != tabs: raise SystemExit(f'pane が {len(ids)} 個')
-        if kind in 'BCDEF':
+        if kind in 'BCDEFG':
             for x in ids: cli('pane', 'run', x, FLOOD if kind == 'F' else LOOP)
-        burners += [subprocess.Popen(['/usr/bin/perl', '-e', 'while (1) {}']) for _ in range(BURNERS.get(kind, 0))]
+        burners += [subprocess.Popen(['/usr/bin/perl', '-e', BUSY.get(kind, 'while (1) {}')]) for _ in range(BURNERS.get(kind, 0))]
         time.sleep(15 if burners or kind == 'F' else 3)
         idle = cpu_idle()
         # foreground_cwd が無い pane の数。変更前は、PTY actor の response が 1 秒以内に届かない pane も数に入る

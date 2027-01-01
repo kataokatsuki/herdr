@@ -9,11 +9,17 @@ permissions:
 
 jobs:
   measure:
-    name: measure (${{ matrix.kind }})
+    name: measure (${{ matrix.kind }}, ${{ matrix.tabs }} tabs)
     strategy:
       fail-fast: false
       matrix:
-        kind: [BC, D, E, F]
+        include:
+          - { kind: G, tabs: 60 }
+          - { kind: G, tabs: 200 }
+          - { kind: E, tabs: 60 }
+          - { kind: D, tabs: 60 }
+          - { kind: BC, tabs: 60 }
+          - { kind: F, tabs: 60 }
     runs-on: macos-latest
     timeout-minutes: 120
     env:
@@ -44,4 +50,4 @@ jobs:
           sysctl -n machdep.cpu.brand_string hw.ncpu
           sleep 60
           uptime
-          python3 -I .github/measure/measure_api.py 3 60 ${{ matrix.kind }}
+          python3 -I .github/measure/measure_api.py 3 ${{ matrix.tabs }} ${{ matrix.kind }}
