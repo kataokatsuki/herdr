@@ -14,7 +14,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-latest, profile: release, gap: 1000, kind: R, panes: 400 }
+          - { os: macos-latest, profile: release, gap: 200, kind: U, panes: 61 }
+          - { os: macos-latest, profile: release, gap: 1000, kind: R, panes: 200 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     env:
@@ -45,13 +46,16 @@ jobs:
         timeout-minutes: 75
         env:
           GAP_MS: ${{ matrix.gap }}
-          STAT_SEC: 100
+          STAT_SEC: 60
         run: |
           sysctl -n machdep.cpu.brand_string hw.ncpu || { lscpu | grep "Model name"; nproc; }
           ulimit -n 10240
+          ulimit -u "$(ulimit -H -u)"
+          ulimit -a | grep proc
+          sysctl kern.maxproc kern.maxprocperuid
           sleep 60
           uptime
-          python3 -I .github/measure/measure_api.py 2 ${{ matrix.panes }} ${{ matrix.kind }} 50 | tee ~/.cache/hfp/result.txt
+          python3 -I .github/measure/measure_api.py 3 ${{ matrix.panes }} ${{ matrix.kind }} 50 | tee ~/.cache/hfp/result.txt
       - name: Keep the result
         if: always()
         run: |

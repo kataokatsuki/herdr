@@ -1,11 +1,11 @@
-import json, os, re, shutil, signal, socket, statistics, subprocess, sys, threading, time
+import fcntl, json, os, pty, re, shutil, signal, socket, statistics, struct, subprocess, sys, termios, threading, time
 HFP = os.path.expanduser('~/.cache/hfp'); SOCK = HFP + '/h.sock'; HERE = os.path.dirname(os.path.abspath(__file__))
 env = {k: v for k, v in os.environ.items() if not k.startswith('HERDR_') and k != 'SSH_AUTH_SOCK'}
 env.update(HERDR_SOCKET_PATH=SOCK, XDG_CONFIG_HOME=HFP + '/config', HERDR_CONFIG_PATH=HERE + '/herdr-config.toml', SHELL='/bin/sh')
 LOOP = """perl -e '$|=1; while (1) { print "x" x 120, "\\n"; select(undef, undef, undef, 0.02) }'"""
-def req(method):
+def req(method, params=None):
     t = time.perf_counter(); s = socket.socket(socket.AF_UNIX); s.settimeout(300); s.connect(SOCK)
-    s.sendall((json.dumps({'id': 'm', 'method': method, 'params': {}}) + '\n').encode()); b = b''
+    s.sendall((json.dumps({'id': 'm', 'method': method, 'params': params or {}}) + '\n').encode()); b = b''
     while not b.endswith(b'\n'):
         c = s.recv(1 << 20)
         if not c: break
@@ -14,16 +14,18 @@ def req(method):
     if 'error' in d: raise SystemExit(d)
     return ms, d
 GAP = float(os.environ.get('GAP_MS', '50')) / 1000
-def stat(m, n):
+def stat(m, n, params=None):
     v, end = [], time.monotonic() + float(os.environ.get('STAT_SEC', '40'))
     # request の間隔 (ms) は環境変数 GAP_MS で変える
-    while len(v) < n and (time.monotonic() < end or len(v) < 3): v.append(req(m)[0]); time.sleep(GAP)
+    while len(v) < n and (time.monotonic() < end or len(v) < 3): v.append(req(m, params)[0]); time.sleep(GAP)
     v.sort(); return [len(v)] + [round(x, 2) for x in (statistics.mean(v), statistics.median(v), v[int(len(v) * .9) - 1], v[-1])]
-def blocked(pid):
+def blocked(pid, load=True):
     # pane.list を続けて send する間の main thread の stack を 5 秒記録し、foreground_process_group_id() を実行していた割合 (%) を返す
     out = HFP + '/sample.txt'; p = subprocess.Popen(['/usr/bin/sample', str(pid), '5', '-file', out], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     end = time.monotonic() + 60
-    while p.poll() is None and time.monotonic() < end: req('pane.list')
+    while p.poll() is None and time.monotonic() < end:
+        if load: req('pane.list')
+        else: time.sleep(.1)
     try: p.wait(60)
     except subprocess.TimeoutExpired: p.kill(); p.wait(); return None
     if not os.path.exists(out): return None
@@ -47,11 +49,27 @@ BURNERS = {'C': 4, 'D': 16, 'E': 60, 'G': 16, 'H': 80}
 BUSY = {'G': 'while (1) { for (my $i = 0; $i < 200000; $i++) {} select(undef, undef, undef, 0.001) }'}
 # F は、CPU を使う process の代わりに、全部の pane が sleep せずに文字を出力し続ける
 FLOOD = """perl -e 'while (1) { print "x" x 120, "\\n" }'"""
-# R は、Issue で報告された状態に近づける。pane の多くは入力を待つ agent で、7 % の pane だけが 1 秒に 10 回、状態の行を書き直す
+# R は Issue で報告された状態に、U は agent が 61 個で load average が CPU 1 つあたり約 10 の Mac に近づける。agent は terminal の title も書き直す。
+# pane の多くは入力を待つ agent で、7 % の pane だけが 1 秒に 10 回、状態の行を書き直す
 # 7 % は、多数の agent を動かしている Mac で、CPU を 1 % 以上使っていた agent の割合を数えた値
-AGENT = """perl -e '$|=1; while (1) { print "\\r\\e[2Kworking ", time; select(undef, undef, undef, 0.1) }'"""
+AGENT = """perl -e '$|=1; while (1) { $n++; print "\\e]0;", ($n % 2 ? "*" : "+"), " working\\a\\r\\e[2Kworking ", time; select(undef, undef, undef, 0.1) }'"""
 # build は、C の file を clang で compile し続ける。数は、報告の load average 500〜900 (CPU 10 個) の下限に合わせ、CPU 1 つあたり 50 個にする
-BUILDS = float(os.environ.get('BUILDS_PER_CPU', '50'))
+BUILDS = {'R': 50, 'U': 10}
+SCALE = float(os.environ.get('BUILDS_SCALE', '1'))
+def attach(exe):
+    # Herdr の client を、大きさ 200x50 の PTY で起動する。client があると、server は画面を更新するたびに pane の情報を取得する
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.chdir(HFP); os.execve(exe, [exe], dict(env, TERM='xterm-256color'))
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 50, 200, 0, 0)); got = [0]
+    def drain():
+        while True:
+            try: b = os.read(fd, 1 << 16)
+            except OSError: return
+            if not b: return
+            got[0] += len(b)
+    threading.Thread(target=drain, daemon=True).start()
+    return pid, fd, got
 def build_source():
     with open(HFP + '/b.c', 'w') as f:
         for i in range(300): f.write(f'int f{i}(int *a, int n) {{ int s = {i}; for (int i = 0; i < n; i++) {{ s += a[i] * {i + 3}; if (s & 1) s ^= a[n - i - 1]; }} return s; }}\n')
@@ -89,7 +107,7 @@ def cpu_idle():
     out = subprocess.run(['top', '-l', '2', '-n', '0', '-s', '5'], capture_output=True, text=True, timeout=90).stdout
     return [x for x in out.splitlines() if x.startswith('CPU usage')][-1]
 def run(kind, build, i, tabs):
-    burners = []
+    burners = []; client = None
     exe = f'{HFP}/herdr-{build}'; shutil.rmtree(HFP + '/config', ignore_errors=True); os.makedirs(HFP + '/config')
     if os.path.exists(SOCK): os.unlink(SOCK)
     def cli(*a): return subprocess.run([exe, *a], env=env, cwd=HFP, check=True, capture_output=True, text=True, timeout=60).stdout
@@ -102,34 +120,44 @@ def run(kind, build, i, tabs):
         for _ in range(tabs - 1): cli('tab', 'create', '--no-focus')
         ids = [x['pane_id'] for x in req('pane.list')[1]['result']['panes']]
         if len(ids) != tabs: raise SystemExit(f'pane が {len(ids)} 個')
-        if kind == 'R':
+        if kind in 'RU':
+            client = attach(exe)
             for n, x in enumerate(ids): cli('pane', 'run', x, AGENT if n % 14 == 0 else 'cat')
             build_source()
-            burners += [subprocess.Popen(['/bin/sh', '-c', 'while :; do /usr/bin/cc -O2 -c b.c -o /dev/null; done'], cwd=HFP, start_new_session=True) for _ in range(int(BUILDS * os.cpu_count()))]
+            cc = subprocess.run(['/usr/bin/xcrun', '-f', 'clang'], check=True, capture_output=True, text=True).stdout.strip()
+            burners += [subprocess.Popen(['/bin/sh', '-c', 'while :; do "$0" -O2 -c b.c -o /dev/null || sleep 1; done', cc], cwd=HFP, start_new_session=True, stderr=subprocess.DEVNULL) for _ in range(max(1, int(BUILDS[kind] * SCALE * os.cpu_count())))]
         if kind in 'BCDEFGH':
             for x in ids: cli('pane', 'run', x, FLOOD if kind == 'F' else LOOP)
         burners += [subprocess.Popen(['/usr/bin/perl', '-e', BUSY.get(kind, 'while (1) {}')]) for _ in range(BURNERS.get(kind, 0) * os.cpu_count())]
-        time.sleep(90 if kind == 'R' else 15 if burners or kind == 'F' else 3)
+        time.sleep(60 if kind in 'RU' else 15 if burners or kind == 'F' else 3)
         # 途中で失敗しても値が残るように、測るたびに出力する
         def put(**kw): print(json.dumps(dict(run=f'{kind}-{build}-{i}', panes=tabs, **kw)), flush=True)
         put(load=[round(x, 1) for x in os.getloadavg()])
         # ping は pane を調べないので、pane.list との差が pane を調べる時間になる
+        if client:
+            # 何もせずに 10 秒間、client が受け取った画面のデータの量と、その間の main thread の stack を記録する
+            a = client[2][0]; time.sleep(10); put(screen_bytes=client[2][0] - a)
+            for name in ('render', 'render2'): put(**{name: blocked(p.pid, False)})
+            put(read=stat('pane.read', 200, {'pane_id': ids[1], 'source': 'visible'}))
         put(ping=stat('ping', 200)); put(list=stat('pane.list', 200)); put(ping2=stat('ping', 200))
-        if kind == 'R': put(snapshot=stat('session.snapshot', 200))
+        if kind in 'RU': put(snapshot=stat('session.snapshot', 200))
         # foreground_cwd が無い pane の数。変更前は、PTY actor の response が 1 秒以内に届かない pane も数に入る
         put(missing=[sum(1 for x in req('pane.list')[1]['result']['panes'] if not x.get('foreground_cwd')) for _ in range(3)])
-        for name, f in (('cost0', lambda: cost(p.pid, 0)), ('cost50', lambda: cost(p.pid, .05)), ('cost0b', lambda: cost(p.pid, 0)), ('cost50b', lambda: cost(p.pid, .05)), ('cpu', cpu_idle), ('blocked', lambda: blocked(p.pid))):
+        for name, f in () if kind in 'RU' else (('cost0', lambda: cost(p.pid, 0)), ('cost50', lambda: cost(p.pid, .05)), ('cost0b', lambda: cost(p.pid, 0)), ('cost50b', lambda: cost(p.pid, .05)), ('cpu', cpu_idle), ('blocked', lambda: blocked(p.pid))):
             try: put(**{name: f()})
             except Exception as e: put(**{name: repr(e)[:200]})
     finally:
         for b in burners:
-            if kind == 'R': os.killpg(b.pid, signal.SIGKILL)
+            if kind in 'RU': os.killpg(b.pid, signal.SIGKILL)
             else: b.kill()
         for b in burners: b.wait()
+        if client:
+            os.kill(client[0], signal.SIGKILL); os.waitpid(client[0], 0)
+        if sys.exc_info()[1]: print('error', repr(sys.exc_info()[1])[:300], flush=True)
         try: cli('server', 'stop')
         except Exception as e: print('stop', e, flush=True)
         try: p.wait(20)
-        except subprocess.TimeoutExpired: p.terminate(); p.wait(10)
+        except subprocess.TimeoutExpired: p.kill(); p.wait(60)
 # step が止められたときも、finally で CPU を使う process を終了させる
 def stop(*_): raise KeyboardInterrupt
 signal.signal(signal.SIGTERM, stop)
