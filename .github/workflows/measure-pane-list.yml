@@ -9,16 +9,16 @@ permissions:
 
 jobs:
   measure:
-    name: measure release (${{ matrix.os }}, ${{ matrix.kind }})
+    name: measure (${{ matrix.os }}, ${{ matrix.profile }}, ${{ matrix.gap }} ms, ${{ matrix.kind }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-15-intel, kind: BC }
-          - { os: macos-15-intel, kind: G }
-          - { os: macos-15-intel, kind: E }
-          - { os: macos-15-intel, kind: F }
-          - { os: macos-15, kind: BCE }
+          - { os: macos-latest, profile: release, gap: 0, kind: HDF }
+          - { os: macos-latest, profile: release, gap: 50, kind: HDF }
+          - { os: macos-latest, profile: dev, gap: 0, kind: HD }
+          - { os: macos-latest, profile: dev, gap: 50, kind: HD }
+          - { os: macos-15-intel, profile: release, gap: 0, kind: DCF }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     env:
@@ -39,14 +39,16 @@ jobs:
         run: |
           export ZIG="$(command -v zig)"
           mkdir -p ~/.cache/hfp
-          cargo build --release --locked --bin herdr
-          cp target/release/herdr ~/.cache/hfp/herdr-after
+          cargo build --profile ${{ matrix.profile }} --locked --bin herdr
+          cp target/${{ matrix.profile == 'dev' && 'debug' || 'release' }}/herdr ~/.cache/hfp/herdr-after
           git checkout fc0f99a5c54e40e60270c4f91c20ebaef03bb924 -- src/pty/actor/unix.rs
-          cargo build --release --locked --bin herdr
-          cp target/release/herdr ~/.cache/hfp/herdr-before
+          cargo build --profile ${{ matrix.profile }} --locked --bin herdr
+          cp target/${{ matrix.profile == 'dev' && 'debug' || 'release' }}/herdr ~/.cache/hfp/herdr-before
           shasum ~/.cache/hfp/herdr-*
       - name: Measure
         timeout-minutes: 75
+        env:
+          GAP_MS: ${{ matrix.gap }}
         run: |
           sysctl -n machdep.cpu.brand_string hw.ncpu
           sleep 60
