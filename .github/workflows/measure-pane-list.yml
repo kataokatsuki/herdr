@@ -14,10 +14,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-15, profile: release, gap: 1000, kind: R, panes: 200, n: 0, only: 'before,after' }
-          - { os: macos-15, profile: release, gap: 1000, kind: R, panes: 200, n: 1, only: 'before,after' }
-          - { os: macos-latest, profile: release, gap: 1000, kind: R, panes: 200, n: 0, only: 'before,after' }
-          - { os: macos-latest, profile: release, gap: 1000, kind: R, panes: 200, n: 1, only: 'before,after' }
+          - { os: macos-15, profile: release, gap: 200, kind: U, panes: 61, n: 0, only: 'before,after' }
+          - { os: macos-15, profile: release, gap: 200, kind: U, panes: 61, n: 1, only: 'before,after' }
+          - { os: macos-15, profile: release, gap: 50, kind: F, panes: 61, n: 0, only: 'before,after' }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     env:
@@ -50,7 +49,7 @@ jobs:
         timeout-minutes: 75
         env:
           GAP_MS: ${{ matrix.gap }}
-          STAT_SEC: 90
+          STAT_SEC: 60
           FIRST: ${{ matrix.n }}
           ONLY: ${{ matrix.only }}
         run: |
