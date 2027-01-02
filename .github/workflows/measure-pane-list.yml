@@ -9,13 +9,13 @@ permissions:
 
 jobs:
   measure:
-    name: measure (${{ matrix.os }}, ${{ matrix.profile }}, ${{ matrix.gap }} ms, ${{ matrix.kind }}, ${{ matrix.n }})
+    name: measure (${{ matrix.os }}, ${{ matrix.profile }}, ${{ matrix.gap }} ms, ${{ matrix.kind }}, ${{ matrix.only }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-latest, profile: release, gap: 1000, kind: R, panes: 200, n: 1 }
-          - { os: macos-latest, profile: release, gap: 1000, kind: R, panes: 200, n: 3 }
+          - { os: macos-latest, profile: release, gap: 1000, kind: R, panes: 200, n: 0, only: 'after,before' }
+          - { os: macos-latest, profile: release, gap: 1000, kind: R, panes: 200, n: 0, only: 'afterQ,after' }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     env:
@@ -48,6 +48,7 @@ jobs:
           GAP_MS: ${{ matrix.gap }}
           STAT_SEC: 30
           FIRST: ${{ matrix.n }}
+          ONLY: ${{ matrix.only }}
         run: |
           sysctl -n machdep.cpu.brand_string hw.ncpu || { lscpu | grep "Model name"; nproc; }
           ulimit -n 10240

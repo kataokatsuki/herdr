@@ -28,6 +28,21 @@ def split(n, params=None):
     rows = [[int(x) / 1000 for x in l.split()] for l in open(path)]
     parts = dict(lookup_on=[r[3] for r in rows], lookup_off=[r[2] - r[3] for r in rows], other_on=[r[1] - r[3] for r in rows], other_off=[r[0] - r[2] - r[1] + r[3] for r in rows])
     return total, {k: [round(statistics.mean(v), 2), round(statistics.median(v), 2)] for k, v in parts.items()}
+def kernel_stacks(pid):
+    # 0.3 秒ごとに pane.list を send する間、main thread の user と kernel の stack を 2 ms ごとに 8 秒記録する
+    # 実行中・実行できるが CPU が無い・lock を wait している、のどれかと、QoS と優先度が時刻の順に出る
+    if not os.environ.get('GITHUB_ACTIONS'): return
+    out = HFP + '/spindump.txt'; subprocess.run(['sudo', '-n', 'rm', '-f', out])
+    p = subprocess.Popen(['sudo', '-n', '/usr/sbin/spindump', str(pid), '8', '2', '-onlyTarget', '-timeline', '-o', out], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    times = []; end = time.monotonic() + 15
+    while p.poll() is None and time.monotonic() < end: times.append(round(req('pane.list')[0])); time.sleep(.3)
+    p.wait(400); subprocess.run(['sudo', '-n', 'chmod', '644', out])
+    show = False; lines = []
+    for l in open(out, errors='replace'):
+        if re.match(r'\s+Thread 0x', l): show = 'main' in l.lower() or not lines
+        elif l.startswith('  Binary Images'): show = False
+        if show: lines.append(l.rstrip()[:230])
+    print('SPINDUMP-TIMES', times); print('\n'.join('SPINDUMP ' + l for l in lines[:1500]), flush=True)
 def blocked(pid, load=True):
     # pane.list を続けて send する間の main thread の stack を 5 秒記録し、foreground_process_group_id() を実行していた割合 (%) を返す
     out = HFP + '/sample.txt'; p = subprocess.Popen(['/usr/bin/sample', str(pid), '5', '-file', out], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -150,7 +165,10 @@ def run(kind, build, i, tabs):
             a = client[2][0]; time.sleep(10); put(screen_bytes=client[2][0] - a)
             for name in ('render', 'render2'): put(**{name: blocked(p.pid, False)})
             put(read=stat('pane.read', 200, {'pane_id': ids[1], 'source': 'visible'}))
-        put(ping=stat('ping', 200)); total, parts = split(200); put(list=total); put(parts=parts); put(ping2=stat('ping', 200))
+        put(ping=stat('ping', 200)); total, parts = split(200); put(list=total); put(parts=parts)
+        try: kernel_stacks(p.pid)
+        except Exception as e: put(spindump=repr(e)[:300])
+        put(ping2=stat('ping', 200))
         if kind in 'RU': put(snapshot=stat('session.snapshot', 200))
         # foreground_cwd が無い pane の数。変更前は、PTY actor の response が 1 秒以内に届かない pane も数に入る
         put(missing=[sum(1 for x in req('pane.list')[1]['result']['panes'] if not x.get('foreground_cwd')) for _ in range(3)])
@@ -175,14 +193,14 @@ signal.signal(signal.SIGTERM, stop)
 runs, tabs = int(sys.argv[1]), int(sys.argv[2])
 # 残りの時間が 1 組分に足りないときは、新しい組を始めずに終わる
 start, limit, longest = time.monotonic(), float(sys.argv[4]) * 60, 0
-ORDER = ['before', 'after', 'afterQ', 'beforeQ']
+ORDER = os.environ.get('ONLY', 'before,after,afterQ,beforeQ').split(',')
 # 測る順番の影響を分けるため、環境変数 FIRST で始める位置を変える
 first = int(os.environ.get('FIRST', '0'))
 for i in range(first, first + runs):
     for kind in sys.argv[3]:
         begun = time.monotonic()
         if begun - start + longest > limit: print(json.dumps(dict(run=f'{kind}-{i}', skipped='time limit')), flush=True); continue
-        for build in ORDER[i % 4:] + ORDER[:i % 4]:
+        for build in ORDER[i % len(ORDER):] + ORDER[:i % len(ORDER)]:
             # 1 つの条件が失敗しても、次の条件を測る
             try: run(kind, build, i, tabs)
             except (Exception, SystemExit) as e: print(json.dumps(dict(run=f'{kind}-{build}-{i}', failed=repr(e)[:300])), flush=True)
