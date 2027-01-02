@@ -15,7 +15,7 @@ def req(method):
     return ms, d
 GAP = float(os.environ.get('GAP_MS', '50')) / 1000
 def stat(m, n):
-    v, end = [], time.monotonic() + 40
+    v, end = [], time.monotonic() + float(os.environ.get('STAT_SEC', '40'))
     # request の間隔 (ms) は環境変数 GAP_MS で変える
     while len(v) < n and (time.monotonic() < end or len(v) < 3): v.append(req(m)[0]); time.sleep(GAP)
     v.sort(); return [len(v)] + [round(x, 2) for x in (statistics.mean(v), statistics.median(v), v[int(len(v) * .9) - 1], v[-1])]
@@ -47,6 +47,14 @@ BURNERS = {'C': 4, 'D': 16, 'E': 60, 'G': 16, 'H': 80}
 BUSY = {'G': 'while (1) { for (my $i = 0; $i < 200000; $i++) {} select(undef, undef, undef, 0.001) }'}
 # F は、CPU を使う process の代わりに、全部の pane が sleep せずに文字を出力し続ける
 FLOOD = """perl -e 'while (1) { print "x" x 120, "\\n" }'"""
+# R は、Issue で報告された状態に近づける。pane の多くは入力を待つ agent で、7 % の pane だけが 1 秒に 10 回、状態の行を書き直す
+# 7 % は、多数の agent を動かしている Mac で、CPU を 1 % 以上使っていた agent の割合を数えた値
+AGENT = """perl -e '$|=1; while (1) { print "\\r\\e[2Kworking ", time; select(undef, undef, undef, 0.1) }'"""
+# build は、C の file を clang で compile し続ける。数は、報告の load average 500〜900 (CPU 10 個) の下限に合わせ、CPU 1 つあたり 50 個にする
+BUILDS = float(os.environ.get('BUILDS_PER_CPU', '50'))
+def build_source():
+    with open(HFP + '/b.c', 'w') as f:
+        for i in range(300): f.write(f'int f{i}(int *a, int n) {{ int s = {i}; for (int i = 0; i < n; i++) {{ s += a[i] * {i + 3}; if (s & 1) s ^= a[n - i - 1]; }} return s; }}\n')
 def main_priority(pid):
     # pane.list を続けて send する間の main thread の優先度 (ps の PRI) を記録する
     stop = threading.Event(); out = []
@@ -94,22 +102,29 @@ def run(kind, build, i, tabs):
         for _ in range(tabs - 1): cli('tab', 'create', '--no-focus')
         ids = [x['pane_id'] for x in req('pane.list')[1]['result']['panes']]
         if len(ids) != tabs: raise SystemExit(f'pane が {len(ids)} 個')
+        if kind == 'R':
+            for n, x in enumerate(ids): cli('pane', 'run', x, AGENT if n % 14 == 0 else 'cat')
+            build_source()
+            burners += [subprocess.Popen(['/bin/sh', '-c', 'while :; do /usr/bin/cc -O2 -c b.c -o /dev/null; done'], cwd=HFP, start_new_session=True) for _ in range(int(BUILDS * os.cpu_count()))]
         if kind in 'BCDEFGH':
             for x in ids: cli('pane', 'run', x, FLOOD if kind == 'F' else LOOP)
         burners += [subprocess.Popen(['/usr/bin/perl', '-e', BUSY.get(kind, 'while (1) {}')]) for _ in range(BURNERS.get(kind, 0) * os.cpu_count())]
-        time.sleep(15 if burners or kind == 'F' else 3)
+        time.sleep(90 if kind == 'R' else 15 if burners or kind == 'F' else 3)
         # 途中で失敗しても値が残るように、測るたびに出力する
         def put(**kw): print(json.dumps(dict(run=f'{kind}-{build}-{i}', panes=tabs, **kw)), flush=True)
         put(load=[round(x, 1) for x in os.getloadavg()])
         # ping は pane を調べないので、pane.list との差が pane を調べる時間になる
         put(ping=stat('ping', 200)); put(list=stat('pane.list', 200)); put(ping2=stat('ping', 200))
+        if kind == 'R': put(snapshot=stat('session.snapshot', 200))
         # foreground_cwd が無い pane の数。変更前は、PTY actor の response が 1 秒以内に届かない pane も数に入る
         put(missing=[sum(1 for x in req('pane.list')[1]['result']['panes'] if not x.get('foreground_cwd')) for _ in range(3)])
         for name, f in (('cost0', lambda: cost(p.pid, 0)), ('cost50', lambda: cost(p.pid, .05)), ('cost0b', lambda: cost(p.pid, 0)), ('cost50b', lambda: cost(p.pid, .05)), ('cpu', cpu_idle), ('blocked', lambda: blocked(p.pid))):
             try: put(**{name: f()})
             except Exception as e: put(**{name: repr(e)[:200]})
     finally:
-        for b in burners: b.kill()
+        for b in burners:
+            if kind == 'R': os.killpg(b.pid, signal.SIGKILL)
+            else: b.kill()
         for b in burners: b.wait()
         try: cli('server', 'stop')
         except Exception as e: print('stop', e, flush=True)
