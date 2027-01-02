@@ -63,6 +63,18 @@ def main_priority(pid):
             time.sleep(.3)
     finally: stop.set(); t.join()
     return sorted(out)
+def cost(pid, gap):
+    # pane.list を 200 回 send する間に、main thread と process 全体が使った CPU 時間 (ms) と、かかった時間 (ms) を比べる
+    def used():
+        lines = subprocess.run(['/bin/ps', '-M', '-p', str(pid)], capture_output=True, text=True, timeout=60).stdout.splitlines()[1:]
+        each = [sum(int(m) * 60000 + float(s) * 1000 for m, s in re.findall(r'(\d+):(\d+\.\d+)', l)[:2]) for l in lines]
+        return each[0], sum(each)
+    a = used(); v = []
+    for _ in range(200): v.append(req('pane.list')[0]); time.sleep(gap)
+    b = used(); v.sort()
+    # 20 ms を超えた request は、main thread が CPU の割り当てを wait した回として数える
+    slow = [x for x in v if x > 20]
+    return dict(main_cpu=round(b[0] - a[0]), all_cpu=round(b[1] - a[1]), wall=round(sum(v)), median=round(v[100], 2), slow=len(slow), slow_ms=round(sum(slow)), max=round(v[-1]))
 def cpu_idle():
     # CPU の空きの割合。0 に近いと、CPU を使い切っている
     if sys.platform == 'linux': return 'idle ' + subprocess.run(['vmstat', '5', '2'], capture_output=True, text=True, timeout=90).stdout.splitlines()[-1].split()[14]
@@ -93,7 +105,7 @@ def run(kind, build, i, tabs):
         put(ping=stat('ping', 200)); put(list=stat('pane.list', 200)); put(ping2=stat('ping', 200))
         # foreground_cwd が無い pane の数。変更前は、PTY actor の response が 1 秒以内に届かない pane も数に入る
         put(missing=[sum(1 for x in req('pane.list')[1]['result']['panes'] if not x.get('foreground_cwd')) for _ in range(3)])
-        for name, f in (('pri', lambda: main_priority(p.pid)), ('cpu', cpu_idle), ('blocked', lambda: blocked(p.pid))):
+        for name, f in (('cost0', lambda: cost(p.pid, 0)), ('cost50', lambda: cost(p.pid, .05)), ('cost0b', lambda: cost(p.pid, 0)), ('cost50b', lambda: cost(p.pid, .05)), ('cpu', cpu_idle), ('blocked', lambda: blocked(p.pid))):
             try: put(**{name: f()})
             except Exception as e: put(**{name: repr(e)[:200]})
     finally:

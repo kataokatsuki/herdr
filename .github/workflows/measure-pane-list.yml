@@ -14,9 +14,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-latest, profile: release, gap: 0, kind: D, panes: 200 }
-          - { os: macos-latest, profile: release, gap: 0, kind: D, panes: 400 }
-          - { os: macos-latest, profile: release, gap: 0, kind: F, panes: 400 }
+          - { os: macos-latest, profile: release, gap: 0, kind: BD, panes: 200 }
+          - { os: macos-latest, profile: dev, gap: 0, kind: BD, panes: 60 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     env:
