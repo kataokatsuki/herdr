@@ -14,9 +14,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-latest, profile: release, gap: 200, kind: U, panes: 61, n: 1 }
-          - { os: macos-latest, profile: release, gap: 200, kind: U, panes: 61, n: 2 }
-          - { os: macos-latest, profile: release, gap: 1000, kind: R, panes: 200, n: 1 }
+          - { os: macos-latest, profile: release, gap: 1000, kind: R, panes: 200, n: 0 }
+          - { os: macos-latest, profile: release, gap: 1000, kind: R, panes: 200, n: 2 }
+          - { os: macos-latest, profile: release, gap: 0, kind: D, panes: 200, n: 1 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     env:
@@ -48,6 +48,7 @@ jobs:
         env:
           GAP_MS: ${{ matrix.gap }}
           STAT_SEC: 30
+          FIRST: ${{ matrix.n }}
         run: |
           sysctl -n machdep.cpu.brand_string hw.ncpu || { lscpu | grep "Model name"; nproc; }
           ulimit -n 10240

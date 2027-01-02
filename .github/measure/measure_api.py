@@ -108,10 +108,12 @@ def cpu_idle():
     return [x for x in out.splitlines() if x.startswith('CPU usage')][-1]
 def run(kind, build, i, tabs):
     burners = []; client = None
-    exe = f'{HFP}/herdr-{build}'; shutil.rmtree(HFP + '/config', ignore_errors=True); os.makedirs(HFP + '/config')
+    # 名前の末尾が Q の測定では、server の main thread の QoS を USER_INTERACTIVE にする
+    exe = f'{HFP}/herdr-{build.removesuffix("Q")}'; senv = dict(env, MEASURE_MAIN_QOS='1') if build.endswith('Q') else env
+    shutil.rmtree(HFP + '/config', ignore_errors=True); os.makedirs(HFP + '/config')
     if os.path.exists(SOCK): os.unlink(SOCK)
     def cli(*a): return subprocess.run([exe, *a], env=env, cwd=HFP, check=True, capture_output=True, text=True, timeout=60).stdout
-    log = open(HERE + '/measure-server.log', 'w'); p = subprocess.Popen([exe, 'server'], env=env, cwd=HFP, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+    log = open(HERE + '/measure-server.log', 'w'); p = subprocess.Popen([exe, 'server'], env=senv, cwd=HFP, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
     try:
         for _ in range(150):
             try: req('pane.list'); break
@@ -164,11 +166,14 @@ signal.signal(signal.SIGTERM, stop)
 runs, tabs = int(sys.argv[1]), int(sys.argv[2])
 # 残りの時間が 1 組分に足りないときは、新しい組を始めずに終わる
 start, limit, longest = time.monotonic(), float(sys.argv[4]) * 60, 0
-for i in range(1, runs + 1):
+ORDER = ['before', 'after', 'afterQ', 'beforeQ']
+# 測る順番の影響を分けるため、環境変数 FIRST で始める位置を変える
+first = int(os.environ.get('FIRST', '0'))
+for i in range(first, first + runs):
     for kind in sys.argv[3]:
         begun = time.monotonic()
         if begun - start + longest > limit: print(json.dumps(dict(run=f'{kind}-{i}', skipped='time limit')), flush=True); continue
-        for build in (('before', 'after') if i % 2 else ('after', 'before')):
+        for build in ORDER[i % 4:] + ORDER[:i % 4]:
             # 1 つの条件が失敗しても、次の条件を測る
             try: run(kind, build, i, tabs)
             except (Exception, SystemExit) as e: print(json.dumps(dict(run=f'{kind}-{build}-{i}', failed=repr(e)[:300])), flush=True)

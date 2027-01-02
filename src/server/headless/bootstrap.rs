@@ -2,6 +2,14 @@ use super::*;
 
 /// Run the headless server. This is the entry point called from main.rs.
 pub fn run_server() -> io::Result<()> {
+    // Measurement only: compare the main loop at the default and at the
+    // user-interactive scheduling class.
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("MEASURE_MAIN_QOS").is_some() {
+        unsafe {
+            libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
+        }
+    }
     let launcher_warning = crate::platform::leave_launcher_job();
     crate::platform::ignore_server_hangup();
     let args: Vec<String> = std::env::args().collect();
