@@ -19,6 +19,15 @@ def stat(m, n, params=None):
     # request の間隔 (ms) は環境変数 GAP_MS で変える
     while len(v) < n and (time.monotonic() < end or len(v) < 3): v.append(req(m, params)[0]); time.sleep(GAP)
     v.sort(); return [len(v)] + [round(x, 2) for x in (statistics.mean(v), statistics.median(v), v[int(len(v) * .9) - 1], v[-1])]
+def split(n, params=None):
+    # pane.list 1 回ごとに、server の main thread が CPU を使った時間と、使わなかった時間 (ms) を分ける
+    # lookup は foreground process group の取得、other はそれ以外の処理。on は CPU を使った時間、off は使わなかった時間
+    path = HFP + '/list.log'
+    if os.path.exists(path): os.unlink(path)
+    total = stat('pane.list', n)
+    rows = [[int(x) / 1000 for x in l.split()] for l in open(path)]
+    parts = dict(lookup_on=[r[3] for r in rows], lookup_off=[r[2] - r[3] for r in rows], other_on=[r[1] - r[3] for r in rows], other_off=[r[0] - r[2] - r[1] + r[3] for r in rows])
+    return total, {k: [round(statistics.mean(v), 2), round(statistics.median(v), 2)] for k, v in parts.items()}
 def blocked(pid, load=True):
     # pane.list を続けて send する間の main thread の stack を 5 秒記録し、foreground_process_group_id() を実行していた割合 (%) を返す
     out = HFP + '/sample.txt'; p = subprocess.Popen(['/usr/bin/sample', str(pid), '5', '-file', out], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -109,7 +118,7 @@ def cpu_idle():
 def run(kind, build, i, tabs):
     burners = []; client = None
     # 名前の末尾が Q の測定では、server の main thread の QoS を USER_INTERACTIVE にする
-    exe = f'{HFP}/herdr-{build.removesuffix("Q")}'; senv = dict(env, MEASURE_MAIN_QOS='1') if build.endswith('Q') else env
+    exe = f'{HFP}/herdr-{build.removesuffix("Q")}'; senv = dict(env, MEASURE_LIST_LOG=HFP + '/list.log', **({'MEASURE_MAIN_QOS': '1'} if build.endswith('Q') else {}))
     shutil.rmtree(HFP + '/config', ignore_errors=True); os.makedirs(HFP + '/config')
     if os.path.exists(SOCK): os.unlink(SOCK)
     def cli(*a): return subprocess.run([exe, *a], env=env, cwd=HFP, check=True, capture_output=True, text=True, timeout=60).stdout
@@ -141,7 +150,7 @@ def run(kind, build, i, tabs):
             a = client[2][0]; time.sleep(10); put(screen_bytes=client[2][0] - a)
             for name in ('render', 'render2'): put(**{name: blocked(p.pid, False)})
             put(read=stat('pane.read', 200, {'pane_id': ids[1], 'source': 'visible'}))
-        put(ping=stat('ping', 200)); put(list=stat('pane.list', 200)); put(ping2=stat('ping', 200))
+        put(ping=stat('ping', 200)); total, parts = split(200); put(list=total); put(parts=parts); put(ping2=stat('ping', 200))
         if kind in 'RU': put(snapshot=stat('session.snapshot', 200))
         # foreground_cwd が無い pane の数。変更前は、PTY actor の response が 1 秒以内に届かない pane も数に入る
         put(missing=[sum(1 for x in req('pane.list')[1]['result']['panes'] if not x.get('foreground_cwd')) for _ in range(3)])

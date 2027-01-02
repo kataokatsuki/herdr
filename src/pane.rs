@@ -29,6 +29,7 @@ mod background_agent;
 mod cursor;
 mod input;
 mod kitty_keyboard;
+pub(crate) mod measure;
 mod osc;
 mod state;
 mod terminal;
@@ -1612,7 +1613,7 @@ impl PaneRuntimeIo {
     #[cfg(unix)]
     fn foreground_process_group_id(&self) -> Option<u32> {
         match self {
-            PaneRuntimeIo::Actor(actor) => actor.foreground_process_group_id(),
+            PaneRuntimeIo::Actor(actor) => measure::lookup(|| actor.foreground_process_group_id()),
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { .. } => None,
         }

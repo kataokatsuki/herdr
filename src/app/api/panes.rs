@@ -142,10 +142,13 @@ impl App {
     }
 
     pub(super) fn handle_pane_list(&mut self, id: String, params: PaneListParams) -> String {
-        match self.collect_panes_for_workspace(params.workspace_id.as_deref()) {
+        let begun = crate::pane::measure::start();
+        let response = match self.collect_panes_for_workspace(params.workspace_id.as_deref()) {
             Ok(panes) => encode_success(id, ResponseResult::PaneList { panes }),
             Err((code, message)) => encode_error(id, &code, message),
-        }
+        };
+        crate::pane::measure::finish(begun);
+        response
     }
 
     pub(super) fn handle_pane_current(&mut self, id: String, params: PaneCurrentParams) -> String {
