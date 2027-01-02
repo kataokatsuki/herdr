@@ -14,9 +14,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-latest, profile: dev, gap: 0, kind: D, panes: 60 }
-          - { os: macos-latest, profile: release, gap: 0, kind: D, panes: 60 }
-          - { os: ubuntu-latest, profile: release, gap: 0, kind: DF, panes: 60 }
+          - { os: macos-latest, profile: release, gap: 0, kind: D, panes: 200 }
+          - { os: macos-latest, profile: release, gap: 0, kind: D, panes: 400 }
+          - { os: macos-latest, profile: release, gap: 0, kind: F, panes: 400 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     env:
@@ -49,6 +49,7 @@ jobs:
           GAP_MS: ${{ matrix.gap }}
         run: |
           sysctl -n machdep.cpu.brand_string hw.ncpu || { lscpu | grep "Model name"; nproc; }
+          ulimit -n 10240
           sleep 60
           uptime
           python3 -I .github/measure/measure_api.py 3 ${{ matrix.panes }} ${{ matrix.kind }} 50 | tee ~/.cache/hfp/result.txt
