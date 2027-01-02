@@ -25,6 +25,7 @@ def split(n, params=None):
     path = HFP + '/list.log'
     if os.path.exists(path): os.unlink(path)
     total = stat('pane.list', n)
+    if not os.path.exists(path): return total, {}
     rows = [[int(x) / 1000 for x in l.split()] for l in open(path)]
     parts = dict(lookup_on=[r[3] for r in rows], lookup_off=[r[2] - r[3] for r in rows], other_on=[r[1] - r[3] for r in rows], other_off=[r[0] - r[2] - r[1] + r[3] for r in rows])
     return total, {k: [round(statistics.mean(v), 2), round(statistics.median(v), 2)] for k, v in parts.items()}
@@ -78,7 +79,27 @@ FLOOD = """perl -e 'while (1) { print "x" x 120, "\\n" }'"""
 # 7 % は、多数の agent を動かしている Mac で、CPU を 1 % 以上使っていた agent の割合を数えた値
 AGENT = """perl -e '$|=1; while (1) { $n++; print "\\e]0;", ($n % 2 ? "*" : "+"), " working\\a\\r\\e[2Kworking ", time; select(undef, undef, undef, 0.1) }'"""
 # build は、C の file を clang で compile し続ける。数は、報告の load average 500〜900 (CPU 10 個) の下限に合わせ、CPU 1 つあたり 50 個にする
-BUILDS = {'R': 50, 'U': 10}
+BUILDS = {'R': 50, 'U': 10, 'S': 10}
+# S は U に、agent の hook が状態を Herdr へ送る request を加える。1 秒に 1 回送る thread を REPORTS 本動かす
+# 状態が変わる request を受け取ると、server は画面全体を更新し、そのたびに全部の pane の PGID を取得する
+REPORTS = int(os.environ.get('REPORTS', '5'))
+def report(pane, stop, v):
+    n = 0
+    while not stop.is_set():
+        n += 1
+        try: v.append(req('pane.report_agent', {'pane_id': pane, 'source': 'measure', 'agent': 'claude', 'state': 'working' if n % 2 else 'idle'})[0])
+        except (Exception, SystemExit) as e: v.append(None); print('report', repr(e)[:200], flush=True); return
+        stop.wait(1)
+def renders():
+    # HERDR_RENDER_PROF の log から、画面全体の更新 1 回の時間を集計する。[記録した秒数, 回数, 平均 ms, 最大 ms]
+    sec = count = total = top = 0
+    for d, _, fs in os.walk(HFP + '/config'):
+        for f in fs:
+            if not f.endswith('.log'): continue
+            for l in open(os.path.join(d, f), errors='replace'):
+                m = re.search(r'full_render\.total=count:(\d+) avg_us:(\d+) max_us:(\d+)', re.sub(r'\x1b\[[0-9;]*m', '', l))
+                if m: sec += 1; count += int(m[1]); total += int(m[1]) * int(m[2]); top = max(top, int(m[3]))
+    return [sec, count, round(total / count / 1000, 2) if count else None, round(top / 1000, 2)]
 SCALE = float(os.environ.get('BUILDS_SCALE', '1'))
 def attach(exe):
     # Herdr の client を、大きさ 200x50 の PTY で起動する。client があると、server は画面を更新するたびに pane の情報を取得する
@@ -131,9 +152,9 @@ def cpu_idle():
     out = subprocess.run(['top', '-l', '2', '-n', '0', '-s', '5'], capture_output=True, text=True, timeout=90).stdout
     return [x for x in out.splitlines() if x.startswith('CPU usage')][-1]
 def run(kind, build, i, tabs):
-    burners = []; client = None
+    burners = []; client = None; halt = threading.Event(); reports = []
     # 名前の末尾が Q の測定では、server の main thread の QoS を USER_INTERACTIVE にする
-    exe = f'{HFP}/herdr-{build.removesuffix("Q")}'; senv = dict(env, MEASURE_LIST_LOG=HFP + '/list.log', **({'MEASURE_MAIN_QOS': '1'} if build.endswith('Q') else {}))
+    exe = f'{HFP}/herdr-{build.removesuffix("Q")}'; senv = dict(env, MEASURE_LIST_LOG=HFP + '/list.log', HERDR_RENDER_PROF='1', **({'MEASURE_MAIN_QOS': '1'} if build.endswith('Q') else {}))
     shutil.rmtree(HFP + '/config', ignore_errors=True); os.makedirs(HFP + '/config')
     if os.path.exists(SOCK): os.unlink(SOCK)
     def cli(*a): return subprocess.run([exe, *a], env=env, cwd=HFP, check=True, capture_output=True, text=True, timeout=60).stdout
@@ -146,7 +167,7 @@ def run(kind, build, i, tabs):
         for _ in range(tabs - 1): cli('tab', 'create', '--no-focus')
         ids = [x['pane_id'] for x in req('pane.list')[1]['result']['panes']]
         if len(ids) != tabs: raise SystemExit(f'pane が {len(ids)} 個')
-        if kind in 'RU':
+        if kind in 'RUS':
             client = attach(exe)
             for n, x in enumerate(ids): cli('pane', 'run', x, AGENT if n % 14 == 0 else 'cat')
             build_source()
@@ -155,7 +176,9 @@ def run(kind, build, i, tabs):
         if kind in 'BCDEFGH':
             for x in ids: cli('pane', 'run', x, FLOOD if kind == 'F' else LOOP)
         burners += [subprocess.Popen(['/usr/bin/perl', '-e', BUSY.get(kind, 'while (1) {}')]) for _ in range(BURNERS.get(kind, 0) * os.cpu_count())]
-        time.sleep(60 if kind in 'RU' else 15 if burners or kind == 'F' else 3)
+        if kind == 'S':
+            for x in ids[1:REPORTS + 1]: threading.Thread(target=report, args=(x, halt, reports), daemon=True).start()
+        time.sleep(60 if kind in 'RUS' else 15 if burners or kind == 'F' else 3)
         # 途中で失敗しても値が残るように、測るたびに出力する
         def put(**kw): print(json.dumps(dict(run=f'{kind}-{build}-{i}', panes=tabs, **kw)), flush=True)
         put(load=[round(x, 1) for x in os.getloadavg()])
@@ -169,15 +192,18 @@ def run(kind, build, i, tabs):
         try: kernel_stacks(p.pid)
         except Exception as e: put(spindump=repr(e)[:300])
         put(ping2=stat('ping', 200))
-        if kind in 'RU': put(snapshot=stat('session.snapshot', 200))
+        if kind in 'RUS': put(snapshot=stat('session.snapshot', 200))
+        put(full_render=renders())
+        if reports: v = sorted(x for x in reports if x is not None); put(report=[len(v), round(statistics.mean(v), 2), round(statistics.median(v), 2), round(v[int(len(v) * .9) - 1], 2), round(v[-1], 2)])
         # foreground_cwd が無い pane の数。変更前は、PTY actor の response が 1 秒以内に届かない pane も数に入る
         put(missing=[sum(1 for x in req('pane.list')[1]['result']['panes'] if not x.get('foreground_cwd')) for _ in range(3)])
-        for name, f in () if kind in 'RU' else (('cost0', lambda: cost(p.pid, 0)), ('cost50', lambda: cost(p.pid, .05)), ('cost0b', lambda: cost(p.pid, 0)), ('cost50b', lambda: cost(p.pid, .05)), ('cpu', cpu_idle), ('blocked', lambda: blocked(p.pid))):
+        for name, f in () if kind in 'RUS' else (('cost0', lambda: cost(p.pid, 0)), ('cost50', lambda: cost(p.pid, .05)), ('cost0b', lambda: cost(p.pid, 0)), ('cost50b', lambda: cost(p.pid, .05)), ('cpu', cpu_idle), ('blocked', lambda: blocked(p.pid))):
             try: put(**{name: f()})
             except Exception as e: put(**{name: repr(e)[:200]})
     finally:
+        halt.set()
         for b in burners:
-            if kind in 'RU': os.killpg(b.pid, signal.SIGKILL)
+            if kind in 'RUS': os.killpg(b.pid, signal.SIGKILL)
             else: b.kill()
         for b in burners: b.wait()
         if client:
