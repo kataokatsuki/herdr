@@ -14,11 +14,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-latest, profile: release, gap: 0, kind: HDF }
-          - { os: macos-latest, profile: release, gap: 50, kind: HDF }
-          - { os: macos-latest, profile: dev, gap: 0, kind: HD }
-          - { os: macos-latest, profile: dev, gap: 50, kind: HD }
-          - { os: macos-15-intel, profile: release, gap: 0, kind: DCF }
+          - { os: macos-latest, profile: release, gap: 50, kind: F, panes: 200 }
+          - { os: macos-latest, profile: release, gap: 50, kind: D, panes: 200 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     env:
@@ -53,7 +50,7 @@ jobs:
           sysctl -n machdep.cpu.brand_string hw.ncpu
           sleep 60
           uptime
-          python3 -I .github/measure/measure_api.py 3 60 ${{ matrix.kind }} 50 | tee ~/.cache/hfp/result.txt
+          python3 -I .github/measure/measure_api.py 2 ${{ matrix.panes }} ${{ matrix.kind }} 50 | tee ~/.cache/hfp/result.txt
       - name: Keep the result
         if: always()
         run: |

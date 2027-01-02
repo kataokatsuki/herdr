@@ -4,7 +4,7 @@ env = {k: v for k, v in os.environ.items() if not k.startswith('HERDR_') and k !
 env.update(HERDR_SOCKET_PATH=SOCK, XDG_CONFIG_HOME=HFP + '/config', HERDR_CONFIG_PATH=HERE + '/herdr-config.toml', SHELL='/bin/sh')
 LOOP = """perl -e '$|=1; while (1) { print "x" x 120, "\\n"; select(undef, undef, undef, 0.02) }'"""
 def req(method):
-    t = time.perf_counter(); s = socket.socket(socket.AF_UNIX); s.settimeout(90); s.connect(SOCK)
+    t = time.perf_counter(); s = socket.socket(socket.AF_UNIX); s.settimeout(300); s.connect(SOCK)
     s.sendall((json.dumps({'id': 'm', 'method': method, 'params': {}}) + '\n').encode()); b = b''
     while not b.endswith(b'\n'):
         c = s.recv(1 << 20)
