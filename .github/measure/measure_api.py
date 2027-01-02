@@ -1,4 +1,4 @@
-import json, os, re, shutil, signal, socket, statistics, subprocess, sys, time
+import json, os, re, shutil, signal, socket, statistics, subprocess, sys, threading, time
 HFP = os.path.expanduser('~/.cache/hfp'); SOCK = HFP + '/h.sock'; HERE = os.path.dirname(os.path.abspath(__file__))
 env = {k: v for k, v in os.environ.items() if not k.startswith('HERDR_') and k != 'SSH_AUTH_SOCK'}
 env.update(HERDR_SOCKET_PATH=SOCK, XDG_CONFIG_HOME=HFP + '/config', HERDR_CONFIG_PATH=HERE + '/herdr-config.toml', SHELL='/bin/sh')
@@ -47,8 +47,25 @@ BURNERS = {'C': 4, 'D': 16, 'E': 60, 'G': 16, 'H': 80}
 BUSY = {'G': 'while (1) { for (my $i = 0; $i < 200000; $i++) {} select(undef, undef, undef, 0.001) }'}
 # F は、CPU を使う process の代わりに、全部の pane が sleep せずに文字を出力し続ける
 FLOOD = """perl -e 'while (1) { print "x" x 120, "\\n" }'"""
+def main_priority(pid):
+    # pane.list を続けて send する間の main thread の優先度 (ps の PRI) を記録する
+    stop = threading.Event(); out = []
+    def load():
+        while not stop.is_set(): req('pane.list'); time.sleep(GAP)
+    t = threading.Thread(target=load); t.start()
+    try:
+        end = time.monotonic() + 30
+        while time.monotonic() < end and len(out) < 40:
+            lines = subprocess.run(['/bin/ps', '-M', '-p', str(pid)], capture_output=True, text=True, timeout=60).stdout.splitlines()
+            col = lines[0].split().index('PRI') if lines else 0
+            m = re.search(r'\b(\d+)[A-Z]\b', lines[1][lines[0].index('%CPU'):]) if len(lines) > 1 else None
+            if m: out.append(int(m[1]))
+            time.sleep(.3)
+    finally: stop.set(); t.join()
+    return sorted(out)
 def cpu_idle():
     # CPU の空きの割合。0 に近いと、CPU を使い切っている
+    if sys.platform == 'linux': return 'idle ' + subprocess.run(['vmstat', '5', '2'], capture_output=True, text=True, timeout=90).stdout.splitlines()[-1].split()[14]
     out = subprocess.run(['top', '-l', '2', '-n', '0', '-s', '5'], capture_output=True, text=True, timeout=90).stdout
     return [x for x in out.splitlines() if x.startswith('CPU usage')][-1]
 def run(kind, build, i, tabs):
@@ -76,7 +93,7 @@ def run(kind, build, i, tabs):
         put(ping=stat('ping', 200)); put(list=stat('pane.list', 200)); put(ping2=stat('ping', 200))
         # foreground_cwd が無い pane の数。変更前は、PTY actor の response が 1 秒以内に届かない pane も数に入る
         put(missing=[sum(1 for x in req('pane.list')[1]['result']['panes'] if not x.get('foreground_cwd')) for _ in range(3)])
-        for name, f in (('cpu', cpu_idle), ('blocked', lambda: blocked(p.pid))):
+        for name, f in (('pri', lambda: main_priority(p.pid)), ('cpu', cpu_idle), ('blocked', lambda: blocked(p.pid))):
             try: put(**{name: f()})
             except Exception as e: put(**{name: repr(e)[:200]})
     finally:
