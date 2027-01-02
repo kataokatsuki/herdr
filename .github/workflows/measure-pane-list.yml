@@ -9,13 +9,15 @@ permissions:
 
 jobs:
   measure:
-    name: measure (${{ matrix.os }}, ${{ matrix.profile }}, ${{ matrix.gap }} ms, ${{ matrix.kind }}, ${{ matrix.only }})
+    name: measure (${{ matrix.os }}, ${{ matrix.profile }}, ${{ matrix.gap }} ms, ${{ matrix.kind }}, ${{ matrix.n }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-latest, profile: release, gap: 1000, kind: R, panes: 200, n: 0, only: 'after,before' }
-          - { os: macos-latest, profile: release, gap: 1000, kind: R, panes: 200, n: 0, only: 'afterQ,after' }
+          - { os: macos-15, profile: release, gap: 1000, kind: R, panes: 200, n: 0, only: 'before,after' }
+          - { os: macos-15, profile: release, gap: 1000, kind: R, panes: 200, n: 1, only: 'before,after' }
+          - { os: macos-latest, profile: release, gap: 1000, kind: R, panes: 200, n: 0, only: 'before,after' }
+          - { os: macos-latest, profile: release, gap: 1000, kind: R, panes: 200, n: 1, only: 'before,after' }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     env:
@@ -32,6 +34,8 @@ jobs:
       - uses: vercel-labs/setup-zig@83c1594f26b86da8a9a8ddd9b5ee5f3af0f96943 # v1.0.2
         with:
           version: 0.16.0
+      - name: Check the priority outside the runner
+        run: bash .github/measure/run-as-app.sh ~/.cache/hfp-check.txt /bin/echo ok
       - name: Build both binaries
         run: |
           export ZIG="$(command -v zig)"
@@ -46,18 +50,15 @@ jobs:
         timeout-minutes: 75
         env:
           GAP_MS: ${{ matrix.gap }}
-          STAT_SEC: 30
+          STAT_SEC: 90
           FIRST: ${{ matrix.n }}
           ONLY: ${{ matrix.only }}
         run: |
           sysctl -n machdep.cpu.brand_string hw.ncpu || { lscpu | grep "Model name"; nproc; }
-          ulimit -n 10240
-          ulimit -u "$(ulimit -H -u)"
-          ulimit -a | grep proc
           sysctl kern.maxproc kern.maxprocperuid
           sleep 60
           uptime
-          python3 -I .github/measure/measure_api.py 1 ${{ matrix.panes }} ${{ matrix.kind }} 50 | tee ~/.cache/hfp/result.txt
+          bash .github/measure/run-as-app.sh ~/.cache/hfp/result.txt "$(command -v python3)" -I .github/measure/measure_api.py 1 ${{ matrix.panes }} ${{ matrix.kind }} 50
       - name: Keep the result
         if: always()
         run: |
